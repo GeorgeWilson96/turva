@@ -43,6 +43,10 @@ import type {
 import { useSession } from "../auth/useSession";
 import { ButtonPair } from "../components/button";
 import { FormStatus } from "../components/form/Form";
+import {
+  EditorIntegrityAlert,
+  type EditorIntegrityFailure,
+} from "../components/markdown-editor";
 import { IconAlertCircle, IconAlertTriangle, IconCheck } from "../components/icons/appIcons";
 import { PageSpinner } from "../components/loading-spinner";
 import { GuidanceNote, StateMessage } from "../components/message-cards";
@@ -859,6 +863,9 @@ function OpenedPromotion({
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // Turva could not prove the narrative's save: nothing was added, and the
+  // draft stays as it is (ADR 0014).
+  const [refused, setRefused] = useState<EditorIntegrityFailure | null>(null);
   const busy = useRef(false);
   const runPath = `/safety-files/${slug}/sources/${sourceId}/extractions/${extractionId}`;
   const itemPath = `${runPath}/${itemId}`;
@@ -929,6 +936,7 @@ function OpenedPromotion({
     busy.current = true;
     setSaving(true);
     setFailure(null);
+    setRefused(null);
     try {
       const saved = await recordDecision(
         slug,
@@ -945,6 +953,10 @@ function OpenedPromotion({
         }),
       });
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 422) {
+        setRefused({ kind: "not-saved", detail: reason.message });
+        return;
+      }
       setFailure(
         isConflict(reason)
           ? "The safety file has changed since you opened this form, so the hazard was not added. Your draft is kept. Open the row again in another tab to see what changed."
@@ -960,6 +972,7 @@ function OpenedPromotion({
     <Box>
       <Stack gap="lg">
         <PageHeader title={ADD_TITLE} subtitle={`${item.id}: ${itemName(item)}`} />
+        {refused && <EditorIntegrityAlert failure={refused} />}
         {failure && (
           <FormStatus
             variant="error"
@@ -994,6 +1007,10 @@ function OpenedPromotion({
           cancelLabel="Discard draft"
           saving={saving}
           reference={head}
+          onNarrativeRefused={(why) => {
+            setFailure(null);
+            setRefused(why);
+          }}
           comparison={
             read && (
               <SupplierScores
