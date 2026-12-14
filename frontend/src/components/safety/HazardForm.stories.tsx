@@ -12,6 +12,7 @@ import { useState } from "react";
 import { Button, Stack } from "@mantine/core";
 import { StoryNote } from "@/stories/variants";
 
+import type { SavedChange } from "@/api/types";
 import { blankHazard, hazardDraftFrom, type Assessment } from "@/lib/safety";
 import {
   MITIGATED_HAZARD,
@@ -129,6 +130,64 @@ export const NarrativeCannotBeEdited: Story = {
     await expect(args.onSubmit).toHaveBeenLastCalledWith(
       expect.not.objectContaining({ narrative: expect.anything() }),
     );
+  },
+};
+
+/** Somebody else's save, after this form opened. */
+const THEIR_SAVE: SavedChange = {
+  short_sha: "0123abcd",
+  subject: "feat(HAZ-001): update hazard - Severe hypertension reading is not escalated",
+  author_name: "Sam Okafor",
+  author_email: "s.okafor@riverbank.example.nhs.uk",
+  committed_at: "2026-12-14T10:30:00Z",
+  by_you: false,
+};
+
+/**
+ * Reopened on a newer version after somebody saved first: their change to
+ * the cause is taken and named, and the harm both changed must be chosen
+ * before the form saves.
+ */
+export const ReopenedOnNewerVersion: Story = {
+  args: {
+    initial: {
+      ...hazardDraftFrom(MITIGATED_HAZARD),
+      cause: "Readings are reviewed in an overnight batch, after the clinic has closed.",
+      harm: "Avoidable stroke, or a hypertensive emergency needing admission.",
+    },
+    narrative: SAMPLE_NARRATIVE,
+    version: "3",
+    reference: SAMPLE_HEAD,
+    linkedMitigations: MITIGATED_HAZARD.mitigations,
+    settlements: [
+      { field: "cause", kind: "theirs", by: THEIR_SAVE },
+      {
+        field: "harm",
+        kind: "clash",
+        mine: "Avoidable stroke, or a hypertensive emergency needing admission.",
+        theirs: "Avoidable stroke or hypertensive emergency, or a missed diagnosis.",
+        by: THEIR_SAVE,
+      },
+    ],
+  },
+  play: async ({ canvasElement, args }) => {
+    const canvas = within(canvasElement);
+    await expect(
+      canvas.getByText(/^Cause: changed by Sam Okafor on 14 Dec 2026/),
+    ).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "Save hazard" }));
+    await expect(args.onSubmit).not.toHaveBeenCalled();
+    await expect(
+      await canvas.findByRole("alert", { name: "Hazard validation problems" }),
+    ).toHaveTextContent("Potential harm: choose which to keep.");
+    // Locked until a version is chosen, so typing is never overwritten by the choice.
+    const harm = canvas.getByRole("textbox", { name: "Potential harm" });
+    await expect(harm).toHaveAttribute("readonly");
+    await userEvent.click(canvas.getByRole("radio", { name: /Keep Sam Okafor's version/ }));
+    await expect(harm).toHaveValue(
+      "Avoidable stroke or hypertensive emergency, or a missed diagnosis.",
+    );
+    await expect(harm).not.toHaveAttribute("readonly");
   },
 };
 
@@ -284,4 +343,9 @@ export const MismatchedPreview: Story = {
     );
     await expect(canvas.queryByRole("img", { name: /^Risk level/ })).toBeNull();
   },
+};
+
+export const ReopenedOnNewerVersionDarkMode: Story = {
+  ...ReopenedOnNewerVersion,
+  globals: { colorScheme: "dark" },
 };

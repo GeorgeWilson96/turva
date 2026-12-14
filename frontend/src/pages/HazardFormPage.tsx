@@ -5,7 +5,13 @@ import { useNavigate, useParams } from "react-router";
 
 import { ApiError } from "../api/client";
 import { useSession } from "../auth/useSession";
-import type { Hazard, HazardOptions, SafetyFile } from "../api/types";
+import type {
+  Hazard,
+  HazardDetail,
+  HazardOptions,
+  SafetyFile,
+  SavedChange,
+} from "../api/types";
 import { FormStatus } from "../components/form/Form";
 import {
   EditorIntegrityAlert,
@@ -14,7 +20,9 @@ import {
 import { IconAlertCircle, IconAlertTriangle } from "../components/icons/appIcons";
 import { PageSpinner } from "../components/loading-spinner";
 import { StateMessage } from "../components/message-cards";
+import type { DocumentConflict } from "../components/markdown-editor/conflictEditing";
 import HazardForm from "../components/safety/HazardForm";
+import { reopenNarrative } from "../components/safety/reopenNarrative";
 import { usePageSublink } from "../components/navigation";
 import { ExternalTextLink, PageHeader } from "../components/typography";
 import { apiFailure } from "../lib/forms";
@@ -23,13 +31,22 @@ import {
   blankHazard,
   getFile,
   getHazard,
+  HAZARD_FORM_FIELDS,
+  hazardDraftFrom,
   hazardOptions,
   hazardVersion,
+  isConflict,
+  narrativeChangedBy,
   narrativePartsOf,
   NEW_NARRATIVE,
+  reopenedMessage,
+  settleFields,
   updateHazard,
+  type HazardDraft,
+  type HazardFormField,
   type HazardInput,
   type NarrativeParts,
+  type Settlement,
 } from "../lib/safety";
 
 /** The fields the server may name in a refused save. */
@@ -197,6 +214,22 @@ function Notice({
   );
 }
 
+/** The version the form is open on: the one first opened, or a newer one it reopened on. */
+interface OpenVersion {
+  source: Hazard | null;
+  head: string;
+  version?: string;
+  narrative: NarrativeParts;
+}
+
+/** The form reopened on a newer version after a refused save, with the draft carried over. */
+interface Reopening {
+  initial: HazardDraft;
+  settlements: Settlement<HazardDraft, HazardFormField>[];
+  narrativeConflict?: DocumentConflict;
+  narrativeChanged?: { by: SavedChange | null };
+}
+
 function HazardEditor({
   file,
   source,
@@ -217,14 +250,16 @@ function HazardEditor({
   // A new hazard names the person recording it as responsible, until they
   // change it, as this page always has.
   const [blank] = useState(() => ({ ...blankHazard(), owner: user?.email ?? "" }));
+  const [current, setCurrent] = useState<OpenVersion>({ source, head, version, narrative });
+  const [reopened, setReopened] = useState<Reopening | null>(null);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // Turva could not prove the narrative's save, in the browser or on the
   // server: nothing was saved, and the draft stays as it is (ADR 0014).
   const [refused, setRefused] = useState<EditorIntegrityFailure | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<string, string>>>({});
-  const latest = source
-    ? `/safety-files/${file.slug}/hazards/${source.id}`
+  const latest = current.source
+    ? `/safety-files/${file.slug}/hazards/${current.source.id}`
     : `/safety-files/${file.slug}`;
   const filePath = `/safety-files/${file.slug}`;
 
@@ -234,32 +269,113 @@ function HazardEditor({
   usePageSublink([
     { parent: "/safety-files", to: filePath, label: file.name },
     { parent: filePath, to: `${filePath}/hazards`, label: "Hazards" },
-    ...(source
+    ...(current.source
       ? [
           {
             parent: `${filePath}/hazards`,
-            to: `${filePath}/hazards/${source.id}`,
-            label: source.id,
+            to: `${filePath}/hazards/${current.source.id}`,
+            label: current.source.id,
           },
         ]
       : []),
   ]);
 
+  // A save refused because somebody saved first: fetch the newer version,
+  // with who changed what since the version the form is open on, and
+  // reopen the form on it with the draft carried over. Any step that fails
+  // throws, saying why, and the draft stays as it is. Nothing is saved here.
+  async function reopen(opened: Hazard, input: HazardInput) {
+    let newer: HazardDetail;
+
+    try {
+      newer = await getHazard(file.slug, opened.id, undefined, current.head);
+    } catch (reason) {
+      throw new Error(
+        `Turva could not fetch the newer version${reason instanceof ApiError ? `: ${reason.message}` : "."}`,
+        { cause: reason },
+      );
+    }
+
+    if (!newer.can_edit) throw new Error("You can no longer edit this hazard.");
+    if (newer.head_sha === current.head) {
+      throw new Error("Turva found no newer version than the one you opened.");
+    }
+
+    const changes = newer.changed_since;
+
+    if (!changes)
+      throw new Error("Turva could not say what changed since you opened the form.");
+
+    const { narrative: sent, ...fields } = input;
+    const draft: HazardDraft = {
+      ...fields,
+      residual: fields.residual ?? { severity: null, likelihood: null },
+      body: newer.hazard.body,
+    };
+    const settled = settleFields(
+      HAZARD_FORM_FIELDS,
+      hazardDraftFrom(opened),
+      draft,
+      hazardDraftFrom(newer.hazard),
+      changes,
+    );
+    const newerNarrative = narrativePartsOf(newer.narrative);
+    let narrativeConflict: DocumentConflict | undefined;
+
+    try {
+      narrativeConflict = reopenNarrative(current.narrative, sent, newerNarrative, changes);
+    } catch (reason) {
+      throw new Error(
+        `Turva could not compare your narrative with the newer one${reason instanceof Error ? `: ${reason.message}` : "."}`,
+        { cause: reason },
+      );
+    }
+
+    setCurrent({
+      source: newer.hazard,
+      head: newer.head_sha,
+      version: hazardVersion(newer.history),
+      narrative: newerNarrative,
+    });
+    setReopened({
+      initial: settled.value,
+      settlements: settled.settlements,
+      narrativeConflict,
+      narrativeChanged:
+        sent === undefined && opened.body !== newer.hazard.body
+          ? { by: narrativeChangedBy(changes) }
+          : undefined,
+    });
+  }
+
   async function save(input: HazardInput) {
-    // The version this form opened goes with every save, retries included.
-    // A newer version is never fetched to make a stale judgement save.
+    // The version the form is open on goes with every save. When somebody
+    // saved first, the form reopens on their version for the person to
+    // settle, and saves against it only when they save again (ADR 0004).
     setSaving(true);
     setFailure(null);
     setRefused(null);
     setFieldErrors({});
     try {
-      const saved = source
-        ? await updateHazard(file.slug, source.id, input, head)
-        : await addHazard(file.slug, input, head);
+      const saved = current.source
+        ? await updateHazard(file.slug, current.source.id, input, current.head)
+        : await addHazard(file.slug, input, current.head);
       void navigate(`/safety-files/${file.slug}/hazards/${saved.hazard.id}`);
     } catch (error) {
       if (!(error instanceof ApiError)) {
         setFailure("Something went wrong. Nothing was saved; try again.");
+        return;
+      }
+      // A new hazard has no newer version to reopen on, so it keeps the
+      // server's message below.
+      if (current.source && isConflict(error)) {
+        try {
+          await reopen(current.source, input);
+        } catch (reason) {
+          setFailure(
+            `Somebody saved a newer version first, and Turva could not reopen the form on it. ${reason instanceof Error ? reason.message : ""} Nothing was saved, and your draft is still here.`,
+          );
+        }
         return;
       }
       if (error.status === 422) {
@@ -281,7 +397,22 @@ function HazardEditor({
   return (
     <Box>
       <Stack gap="lg">
-        <PageHeader title={source ? `${source.id}: ${source.title}` : "Record a hazard"} />
+        <PageHeader
+          title={
+            current.source ? `${current.source.id}: ${current.source.title}` : "Record a hazard"
+          }
+        />
+        {reopened && (
+          <FormStatus
+            // A second reopening is said again.
+            key={current.head}
+            variant="error"
+            {...reopenedMessage(
+              reopened.narrativeConflict !== undefined ||
+                reopened.settlements.some((settlement) => settlement.kind === "clash"),
+            )}
+          />
+        )}
         {refused && <EditorIntegrityAlert failure={refused} />}
         {failure && (
           <Stack gap="xs">
@@ -298,17 +429,22 @@ function HazardEditor({
         )}
 
         <HazardForm
-          initial={source ?? blank}
+          // A newer version is a new form: never the old one over new values.
+          key={current.head}
+          initial={reopened?.initial ?? current.source ?? blank}
           options={options}
           onSubmit={(input) => void save(input)}
           onCancel={() => void navigate(latest)}
           cancelLabel="Discard draft"
           saving={saving}
           fieldErrors={fieldErrors}
-          version={version}
-          reference={head}
-          linkedMitigations={source?.mitigations}
-          narrative={narrative}
+          version={current.version}
+          reference={current.head}
+          linkedMitigations={current.source?.mitigations}
+          narrative={current.narrative}
+          settlements={reopened?.settlements}
+          narrativeConflict={reopened?.narrativeConflict}
+          narrativeChanged={reopened?.narrativeChanged}
           onNarrativeRefused={(why) => {
             setFailure(null);
             setRefused(why);

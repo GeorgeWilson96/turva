@@ -1,0 +1,17 @@
+/*
+ * FieldClash styles
+ *
+ * Each value in a box of its own, so the exact words that would be kept
+ * stand apart from the option's label and the explanation above it.
+ */
+.value {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border: 0.0625rem solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background-color: var(--mantine-color-gray-1);
+  overflow-wrap: anywhere;
+}
+
+[data-mantine-color-scheme="dark"] .value {
+  background-color: var(--mantine-color-gray-8);
+}
