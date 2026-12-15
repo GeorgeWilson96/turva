@@ -10,3 +10,23 @@
 .action:focus-visible {
   outline-color: var(--mantine-color-white);
 }
+
+/* In a narrow window the button's words wrap, and the card grows to hold
+   them, rather than running past the card's edge and being cut off. */
+.action {
+  height: auto;
+  min-height: var(--button-height);
+  padding-block: var(--mantine-spacing-xs);
+}
+
+.actionLabel {
+  white-space: normal;
+  overflow: visible;
+  height: auto;
+}
+
+/* A flex item will not shrink below its content's width unless told to,
+   so the title, description and button wrap inside the card. */
+.shrinks {
+  min-width: 0;
+}

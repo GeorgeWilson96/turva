@@ -5,7 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError } from "../api/client";
-import type { Commit, DocumentNode, SafetyDocumentDetail } from "../api/types";
+import type { DocumentNode, SafetyDocumentDetail, SavedChange } from "../api/types";
 import NavSublinkProvider from "../components/navigation/NavSublinkProvider";
 import SideNav from "../components/navigation/SideNav";
 import type { OpenedBlock, SaveEntry } from "../components/markdown-editor/blocks";
@@ -812,16 +812,21 @@ describe("review: what the page says after a save", () => {
 const NEWER_HEAD = "b".repeat(40);
 const NEWEST_HEAD = "c".repeat(40);
 
-const OKAFOR: Commit = {
+const OKAFOR: SavedChange = {
   short_sha: "bbbbbbbb",
   subject: "docs: retitle the conclusion",
   author_name: "Joseph Okafor",
   author_email: "j.okafor@example.org",
   committed_at: "2026-12-07T14:20:00Z",
+  by_you: false,
 };
 
 /** The sample document with its heading changed, as a newer version would hold it. */
-function newerVersion(head: string, heading: string, author: Commit): SafetyDocumentDetail {
+function newerVersion(
+  head: string,
+  heading: string,
+  author: SavedChange,
+): SafetyDocumentDetail {
   const [first, ...rest] = SAMPLE_DOCUMENT_BLOCKS;
 
   if (!first) throw new Error("No first block");
@@ -894,7 +899,7 @@ describe("a conflict reopens the editor on the newer version", () => {
 
     const message = await screen.findByRole("alert");
 
-    expect(message).toHaveTextContent("Someone saved a newer version while you were editing");
+    expect(message).toHaveTextContent("A newer version was saved while you were editing");
     expect(message).toHaveTextContent(
       "Nothing has been saved yet. Decide each marked part, then save.",
     );
@@ -1046,7 +1051,7 @@ describe("a conflict reopens the editor on the newer version", () => {
 /* ------------------------------------------------------------------ */
 
 /** A newer version, with the save that made it as the document's last change. */
-function savedBy(head: string, heading: string, author: Commit): SafetyDocumentDetail {
+function savedBy(head: string, heading: string, author: SavedChange): SafetyDocumentDetail {
   return { ...newerVersion(head, heading, author), last_changed: author, changed_since: null };
 }
 
@@ -1087,6 +1092,31 @@ describe("Edit opens the latest version", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(put).toHaveBeenCalledOnce());
     expect(put.mock.calls[0]?.[1]).toMatchObject({ expected_head: NEWER_HEAD });
+  });
+
+  it("says you saved it, not your own name, when the newer version was your own save", async () => {
+    const yours = { ...OKAFOR, author_name: "Dr Anita Patel", by_you: true };
+    const newer = savedBy(NEWER_HEAD, "## 6. Conclusion", {
+      ...OKAFOR,
+      author_name: "Dr Anita Patel",
+    });
+
+    reads(editable(), newer, {
+      ...newer,
+      changed_since: {
+        commits: [yours],
+        blocks: null,
+        deleted: null,
+        unavailable: "Fictional.",
+      },
+    });
+    show();
+    await editAndChange();
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "You are editing the latest version, saved by you",
+    );
+    expect(screen.queryByText(/Dr Anita Patel/)).toBeNull();
   });
 
   it("opens quietly on the file's newer version when only another part of the file changed", async () => {
@@ -1158,6 +1188,18 @@ describe("Edit opens the latest version", () => {
   });
 });
 
+/**
+ * The page's notice of a newer save. It is one of two status messages: the
+ * other is the line beside Save.
+ */
+async function newerNotice(): Promise<HTMLElement> {
+  const notice = await screen.findByTestId("form-status");
+
+  expect(notice).toHaveAttribute("role", "status");
+
+  return notice;
+}
+
 describe("an open editor hears of a newer version", () => {
   it("says so when the person comes back to the tab, and leaves the draft alone", async () => {
     const get = reads(editable(), editable());
@@ -1168,19 +1210,21 @@ describe("an open editor hears of a newer version", () => {
     get.mockResolvedValue(savedBy(NEWER_HEAD, "## Only in the newer version", OKAFOR));
     window.dispatchEvent(new Event("focus"));
 
-    const notice = await screen.findByRole("status");
+    const notice = await newerNotice();
 
-    expect(notice).toHaveTextContent("Somebody saved a newer version while you are editing");
+    expect(notice).toHaveTextContent("A newer version was saved while you are editing");
     expect(notice).toHaveTextContent("Joseph Okafor saved the Overview on");
     expect(notice).toHaveTextContent("none of theirs have been put into them");
     expect(
       within(notice).getByRole("link", { name: /Open the latest version/ }),
     ).toHaveAttribute("href", "/safety-files/demo/documents/overview");
-    expect(
-      screen.getByText(
-        "A newer version has been saved. When you save, Turva shows you each difference to decide.",
-      ),
-    ).toBeVisible();
+    const line = screen.getByText(
+      "A newer version has been saved. When you save, Turva shows you each difference to decide.",
+    );
+
+    expect(line).toBeVisible();
+    // Announced as it appears, without moving focus.
+    expect(line.closest('[role="status"]')).not.toBeNull();
 
     // The draft is as the person left it, and still checked against the version opened.
     expect(
@@ -1208,8 +1252,8 @@ describe("an open editor hears of a newer version", () => {
       expect(get).toHaveBeenCalledTimes(2);
       vi.advanceTimersByTime(1_000);
       expect(get).toHaveBeenCalledTimes(3);
-      expect(await screen.findByRole("status")).toHaveTextContent(
-        "Somebody saved a newer version while you are editing",
+      expect(await newerNotice()).toHaveTextContent(
+        "A newer version was saved while you are editing",
       );
     } finally {
       vi.useRealTimers();
@@ -1225,19 +1269,15 @@ describe("an open editor hears of a newer version", () => {
     get.mockResolvedValue(savedBy(NEWER_HEAD, "## Only in the newer version", OKAFOR));
     window.dispatchEvent(new Event("focus"));
 
-    const notice = await screen.findByRole("status");
+    const notice = await newerNotice();
 
     await userEvent.click(within(notice).getByRole("button", { name: "Dismiss" }));
-    expect(
-      screen.queryByText("Somebody saved a newer version while you are editing"),
-    ).toBeNull();
+    expect(screen.queryByText("A newer version was saved while you are editing")).toBeNull();
 
     // The next check finds the same save: the notice stays gone, the line stays.
     window.dispatchEvent(new Event("focus"));
     await waitFor(() => expect(get).toHaveBeenCalledTimes(4));
-    expect(
-      screen.queryByText("Somebody saved a newer version while you are editing"),
-    ).toBeNull();
+    expect(screen.queryByText("A newer version was saved while you are editing")).toBeNull();
     expect(
       screen.getByText(
         "A newer version has been saved. When you save, Turva shows you each difference to decide.",
@@ -1253,8 +1293,8 @@ describe("an open editor hears of a newer version", () => {
       }),
     );
     window.dispatchEvent(new Event("focus"));
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Somebody saved a newer version while you are editing",
+    expect(await newerNotice()).toHaveTextContent(
+      "A newer version was saved while you are editing",
     );
   });
 
@@ -1268,9 +1308,7 @@ describe("an open editor hears of a newer version", () => {
     window.dispatchEvent(new Event("focus"));
 
     await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
-    expect(
-      screen.queryByText("Somebody saved a newer version while you are editing"),
-    ).toBeNull();
+    expect(screen.queryByText("A newer version was saved while you are editing")).toBeNull();
   });
 
   it("stops asking once the editor closes", async () => {

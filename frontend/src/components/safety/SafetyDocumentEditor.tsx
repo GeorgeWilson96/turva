@@ -42,10 +42,11 @@ import {
   undecidedText,
   type DocumentConflict,
 } from "@/components/markdown-editor/conflictEditing";
-import { BodyText, ErrorMessage } from "@/components/typography";
+import { ErrorMessage } from "@/components/typography";
 import { isConflict } from "@/lib/safety";
 import DirtyFormNavigation from "@/components/warnings";
 
+import NewerVersionNote from "./NewerVersionNote";
 import {
   CONFLICT,
   FROZEN,
@@ -246,10 +247,10 @@ export default function SafetyDocumentEditor({
           <ErrorMessage>{undecidedText(draft?.undecided ?? 0)}</ErrorMessage>
         </Group>
       )}
-      {!readOnly && newerVersionSaved && !frozen && (
-        <Group justify="flex-end">
-          <BodyText>{NEWER_BESIDE_SAVE}</BodyText>
-        </Group>
+      {!readOnly && (
+        <NewerVersionNote
+          message={newerVersionSaved && !frozen ? NEWER_BESIDE_SAVE : undefined}
+        />
       )}
       {!readOnly && (
         <ButtonPair
